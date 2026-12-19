@@ -1,29 +1,18 @@
 """
-AK820 Light — простая панель управления подсветкой клавиатуры AJAZZ AK820 V1
-(проводная, ледяная голубая, «黑爵AK820 冰蓝版», USB 1A2C:9605, чип SEMICO).
+AK820 Light: backlight control for the AJAZZ AK820 V1 keyboard
+(wired, single-colour ice blue, USB 1A2C:9605).
 
-Что умеет:
-  * 19 режимов подсветки из прошивки клавиатуры;
-  * яркость (4 ступени) и скорость (5 ступеней);
-  * быстрое выкл/вкл: переключатель в окне или меню значка в трее;
-  * справка по сочетаниям Fn, которые работают в самой клавиатуре.
+The keyboard remembers its lighting settings but cannot report them, so the app sends
+nothing on its own: only changes made in its window or tray menu.
 
-Клавиатура сама помнит настройки подсветки, даже после отключения, но не сообщает их:
-отчёт №7 при чтении отдаёт только версию прошивки. Поэтому программа сама ничего не шлёт —
-ни при запуске, ни при подключении клавиатуры, — а отправляет только то, что изменили
-в её окне или в меню значка. Окно показывает настройки, заданные в программе последними.
+Protocol (from the official AJAZZ driver): HID feature report 7, 8 bytes, on interface
+MI_01 (usage page 0xFF01):
+  07 FF FF <mode-1> <brightness> <speed-1> 00 00
+There is no "off" command: off is the current mode with brightness 0.
 
-Протокол взят из официального драйвера AJAZZ «AK820 有线_白光&冰蓝光» V1.0
-(DeviceDriver.exe 1.0.3.4). Все команды — feature-отчёт №7 по 8 байт на
-интерфейсе MI_01 (HID usage page 0xFF01):
-  режим:   07 FF FF <режим-1> <байт яркости> <скорость-1> 00 00
-Отдельной команды «выключить» у этой модели нет. Выключение — это текущий режим
-с байтом яркости 0: прошивка гасит подсветку (проверено на прошивке 1.16).
-
-Запуск: двойной щелчок по файлу (нужен Python 3 для Windows, сторонние пакеты не нужны).
-Крестик прячет окно в трей (область уведомлений), выход — через меню значка.
-Работает только одна копия: повторный запуск не открывает второе окно, а показывает уже открытое.
-Настройки сохраняются в %APPDATA%\\AK820Light\\settings.json.
+Run: double-click the file (Python 3 for Windows, no third-party packages).
+The close button hides the window to the tray; exit from the tray menu.
+Settings: %APPDATA%\\AK820Light\\settings.json.
 """
 
 import ctypes
@@ -38,11 +27,9 @@ import tkinter as tk
 APP = "AK820 Light"
 ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ak820_light.ico")
 SETTINGS = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "AK820Light", "settings.json")
-DEFAULTS = {"power": True, "mode": 5, "brightness": 4, "speed": 4}  # заводские значения клавиатуры
+DEFAULTS = {"power": True, "mode": 5, "brightness": 4, "speed": 4}  # keyboard factory defaults
 
-# Режимы из конфигурации клавиатуры (KB-K102): номер, название, использует ли скорость.
-# Названия — по тому, что реально показывает клавиатура (прошивка 1.16): режимы 4 и 9
-# в прошивке не такие, как подписаны в официальном драйвере.
+# (mode number, name, uses speed). Names follow what firmware 1.16 actually shows.
 MODES = [
     (1, "Static", False),
     (3, "Breathing", True),
@@ -66,12 +53,10 @@ MODES = [
 ]
 MODE_NAMES = {m: n for m, n, _ in MODES}
 USES_SPEED = {m: sp for m, _, sp in MODES}
-LEVELS = 5         # ступени скорости
-BRIGHT_LEVELS = 4  # ступени яркости
-# Ступень яркости (1..4) уходит в команду байтом как есть. Байт 0 гасит подсветку,
-# поэтому он нужен только для выключения; байт 5 светит так же, как 4 (прошивка 1.16).
+LEVELS = 5
+BRIGHT_LEVELS = 4
 
-# Сочетания Fn из инструкции к клавиатуре: их выполняет сама клавиатура, программа их не видит.
+# Handled by the keyboard itself; the app can't see them.
 SHORTCUTS = [
     ("Fn + X", "Backlight off / on"),
     ("Fn + \\", "Next light effect"),
@@ -104,9 +89,8 @@ def mix(a, b, t):
     return tuple(x + (y - x) * t for x, y in zip(a, b))
 
 
-# ---------------------------------------------------------------- сглаженная отрисовка
-# Холст Tk рисует круги и скругления без сглаживания, «лесенкой». Поэтому всё круглое
-# рисуется в картинки: для каждого пикселя считается, какая его доля закрыта фигурой.
+# ---------------------------------------------------------------- anti-aliased drawing
+# Tk canvas shapes are not anti-aliased, so rounded shapes are rendered into images.
 
 def _rrect_cover(px, py, x0, y0, x1, y1, r):
     hw, hh = (x1 - x0) / 2, (y1 - y0) / 2
@@ -117,7 +101,7 @@ def _rrect_cover(px, py, x0, y0, x1, y1, r):
 
 
 def aa_image(w, h, bg, shapes):
-    """Картинка w x h на фоне bg; shapes — скруглённые прямоугольники (x0, y0, x1, y1, радиус, цвет)."""
+    """w x h image on bg; shapes are rounded rects (x0, y0, x1, y1, radius, colour)."""
     bgc = hex_rgb(bg)
     buf = [[bgc] * w for _ in range(h)]
     for x0, y0, x1, y1, r, col in shapes:
@@ -141,18 +125,18 @@ def pick_font(*names):
     return next((n for n in names if n in have), "Segoe UI")
 
 
-# ---------------------------------------------------------------- настройки
+# ---------------------------------------------------------------- settings
 
 def load_settings():
     s = dict(DEFAULTS)
     try:
-        with open(SETTINGS, encoding="utf-8-sig") as f:  # -sig: файл мог сохранить редактор с BOM
+        with open(SETTINGS, encoding="utf-8-sig") as f:
             data = json.load(f)
     except (OSError, ValueError, RecursionError):
         data = {}
-    if isinstance(data, dict):  # в файле может оказаться что угодно: null, число, список
+    if isinstance(data, dict):
         for k, v in DEFAULTS.items():
-            if k in data and type(data[k]) is type(v):  # точное сравнение: bool — подкласс int
+            if k in data and type(data[k]) is type(v):  # exact type: bool is a subclass of int
                 s[k] = data[k]
     if s["mode"] not in MODE_NAMES:
         s["mode"] = DEFAULTS["mode"]
@@ -169,11 +153,10 @@ def save_settings(s):
     os.replace(tmp, SETTINGS)
 
 
-# ---------------------------------------------------------------- функции Windows
-# Функции DLL объявляются через _api с типами: без них ctypes считает результат int и обрезает 64-битные дескрипторы.
+# ---------------------------------------------------------------- Windows API
 
 def _api(name, protos, use_last_error=False):
-    """Своя копия DLL (общий ctypes.windll не трогаем) с типами функций: {имя: (restype, *argtypes)}."""
+    """Private DLL instance with typed functions: {name: (restype, *argtypes)}."""
     dll = ctypes.WinDLL(name, use_last_error=use_last_error)
     for fn, (res, *args) in protos.items():
         f = getattr(dll, fn)
@@ -193,7 +176,7 @@ def kernel32(use_last_error=False):
     }, use_last_error)
 
 
-# ---------------------------------------------------------------- клавиатура (HID)
+# ---------------------------------------------------------------- keyboard (HID)
 
 GENERIC_RW = 0x80000000 | 0x40000000
 SHARE_RW = 0x1 | 0x2
@@ -216,7 +199,7 @@ class _CAPS(ctypes.Structure):
 
 
 class AK820Device:
-    """AJAZZ AK820 V1, проводная. Служебный интерфейс: MI_01, usage page 0xFF01, usage 1, отчёт №7 (8 байт)."""
+    """AJAZZ AK820 V1, wired. Vendor interface: MI_01, usage page 0xFF01, usage 1, report 7 (8 bytes)."""
 
     VID, PID, USAGE_PAGE, USAGE, REPORT_ID, REPORT_LEN = 0x1A2C, 0x9605, 0xFF01, 0x0001, 0x07, 8
 
@@ -224,7 +207,6 @@ class AK820Device:
         self.path = None
         self.firmware = None
         P, D, G = ctypes.c_void_p, wt.DWORD, ctypes.POINTER(_GUID)
-        # Функции HidD_* возвращают однобайтовый BOOLEAN, HidP_GetCaps — код NTSTATUS.
         self.hid = _api("hid", {
             "HidD_GetHidGuid": (None, G),
             "HidD_GetFeature": (wt.BOOLEAN, P, P, wt.ULONG),
@@ -271,7 +253,7 @@ class AK820Device:
         return None if h in (None, INVALID_HANDLE) else h
 
     def detect(self):
-        """Найти служебный интерфейс клавиатуры и прочитать версию прошивки (только чтение)."""
+        """Find the vendor interface and read the firmware version (read-only)."""
         target = f"vid_{self.VID:04x}&pid_{self.PID:04x}"
         for path in self._paths():
             if target not in path.lower():
@@ -286,8 +268,7 @@ class AK820Device:
                 caps = _CAPS()
                 status = self.hid.HidP_GetCaps(pp, ctypes.byref(caps))
                 self.hid.HidD_FreePreparsedData(pp)
-                # VID 1A2C принадлежит производителю чипа и встречается у других клавиатур,
-                # поэтому интерфейс сверяется полностью: usage page, usage и длина feature-отчёта.
+                # VID 1A2C is the chip vendor's and is used by other keyboards too: match the whole interface.
                 want = (self.USAGE_PAGE, self.USAGE, self.REPORT_LEN)
                 if status != HIDP_STATUS_SUCCESS or (caps.UsagePage, caps.Usage, caps.FeatureLen) != want:
                     continue
@@ -302,7 +283,7 @@ class AK820Device:
         return False
 
     def send_report(self, payload):
-        """Записать feature-отчёт №7: ровно 7 байт данных после номера отчёта."""
+        """Write feature report 7: exactly 7 data bytes after the report ID."""
         if not self.path or len(payload) != self.REPORT_LEN - 1:
             return False
         h = self._open(self.path)
@@ -315,30 +296,26 @@ class AK820Device:
             self.k32.CloseHandle(h)
 
     def set_mode(self, mode, bright_byte, speed):
-        # Режим и скорость: значения с 1, в пакет уходят с 0. Старшая половина байта
-        # скорости — номер цвета, у одноцветной модели он всегда 0.
-        # Яркость передаётся байтом как есть: 0 — подсветка погашена (проверено на прошивке 1.16).
+        # Mode and speed are 1-based in the UI, 0-based on the wire. Brightness byte 0 turns the light off.
         return self.send_report(bytes([0xFF, 0xFF, mode - 1, bright_byte, speed - 1, 0, 0]))
 
     def apply(self, state):
-        # Выключение — текущий режим с яркостью 0: подсветка гаснет и остаётся тёмной без повторных команд.
         return self.set_mode(state["mode"], state["brightness"] if state["power"] else 0, state["speed"])
 
 
-# ---------------------------------------------------------------- значок в трее
+# ---------------------------------------------------------------- tray icon
 
-TRAY_CLASS = "AK820Light.Tray"  # класс скрытого окна: по нему повторный запуск находит первую копию
+TRAY_CLASS = "AK820Light.Tray"  # a second launch finds the running copy by this window class
 WM_NULL, WM_CLOSE, WM_LBUTTONUP, WM_RBUTTONUP = 0x0000, 0x0010, 0x0202, 0x0205
-WM_TRAY, WM_SHOW, WM_TIP, WM_STOP = 0x8001, 0x8002, 0x8003, 0x8004  # WM_APP+1..4, свои сообщения окна
+WM_TRAY, WM_SHOW, WM_TIP, WM_STOP = 0x8001, 0x8002, 0x8003, 0x8004  # WM_APP + 1..4
 NIM_ADD, NIM_MODIFY, NIM_DELETE, NIF_MESSAGE, NIF_ICON, NIF_TIP = 0, 1, 2, 0x1, 0x2, 0x4
 MF_STRING, MF_SEPARATOR, TPM_RIGHTBUTTON, TPM_NONOTIFY, TPM_RETURNCMD = 0x0, 0x800, 0x2, 0x80, 0x100
 IMAGE_ICON, LR_LOADFROMFILE, SM_CXSMICON, SM_CYSMICON, IDI_APPLICATION = 1, 0x10, 49, 50, 32512
 WM_DEVICECHANGE, DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE = 0x0219, 0x8000, 0x8004
 DBT_DEVTYP_DEVICEINTERFACE, DEVICE_NOTIFY_WINDOW_HANDLE = 5, 0
-# {4D1E55B2-F16F-11CF-88CB-001111000030}: класс интерфейсов HID, тот же, что отдаёт HidD_GetHidGuid
 GUID_DEVINTERFACE_HID = _GUID(0x4D1E55B2, 0xF16F, 0x11CF, (ctypes.c_ubyte * 8)(*bytes.fromhex("88CB001111000030")))
 
-WNDPROC = ctypes.WINFUNCTYPE(wt.LPARAM, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)  # LRESULT размером с LPARAM
+WNDPROC = ctypes.WINFUNCTYPE(wt.LPARAM, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
 
 
 class _WNDCLASSEXW(ctypes.Structure):
@@ -388,36 +365,35 @@ def user32():
         "FindWindowW": (H, wt.LPCWSTR, wt.LPCWSTR),
         "GetWindowThreadProcessId": (wt.DWORD, H, ctypes.POINTER(wt.DWORD)),
         "AllowSetForegroundWindow": (B, wt.DWORD),
-        "RegisterDeviceNotificationW": (P, wt.HANDLE, P, wt.DWORD),  # возвращает HDEVNOTIFY
+        "RegisterDeviceNotificationW": (P, wt.HANDLE, P, wt.DWORD),
         "UnregisterDeviceNotification": (B, P),
     })
 
 
 class Tray(threading.Thread):
-    """Значок в трее: свой поток со скрытым окном и циклом сообщений. Это же окно получает от Windows
-    уведомления о подключении и отключении HID-устройств.
+    """Tray icon thread with a hidden window, which also receives HID device notifications.
 
-    Окну программы поток ничего не делает сам — будит Tk виртуальным событием, работу делает главный поток.
+    It never touches Tk widgets: it wakes the Tk thread with virtual events.
     """
 
     def __init__(self, root):
         super().__init__(daemon=True)
-        self.root, self.tip, self.power = root, APP, True  # tip и power обновляет поток Tk
+        self.root, self.tip, self.power = root, APP, True
         self.hwnd = self.hicon = self.taskbar_created = self.devnotify = None
-        self.shown = False  # значок сейчас в трее
-        self.watching = False  # уведомления об устройствах приходят; пока нет, App ищет клавиатуру опросом
+        self.shown = False
+        self.watching = False  # device notifications are active; until then App polls
         self.u = user32()
         self.sh = _api("shell32", {"Shell_NotifyIconW": (wt.BOOL, wt.DWORD, ctypes.POINTER(_NOTIFYICONDATAW))})
         self.k32 = kernel32()
-        self._proc = WNDPROC(self._wndproc)  # держим ссылку, пока живо окно, иначе обратный вызов освободится
+        self._proc = WNDPROC(self._wndproc)  # keep a reference while the window lives
 
     def run(self):
         u, inst = self.u, self.k32.GetModuleHandleW(None)
-        self.taskbar_created = u.RegisterWindowMessageW("TaskbarCreated")  # Проводник (пере)запустился
+        self.taskbar_created = u.RegisterWindowMessageW("TaskbarCreated")
         wc = _WNDCLASSEXW(cbSize=ctypes.sizeof(_WNDCLASSEXW), lpfnWndProc=self._proc, hInstance=inst,
                           lpszClassName=TRAY_CLASS)
         if u.RegisterClassExW(ctypes.byref(wc)):
-            # обычное скрытое окно, а не message-only: только такие получают рассылку TaskbarCreated
+            # a hidden top-level window, not message-only: only these receive TaskbarCreated
             self.hwnd = u.CreateWindowExW(0, TRAY_CLASS, APP, 0, 0, 0, 0, 0, None, None, inst, None)
             if self.hwnd:
                 flt = _DEV_BROADCAST_DEVICEINTERFACE_W(dbcc_size=ctypes.sizeof(_DEV_BROADCAST_DEVICEINTERFACE_W),
@@ -425,11 +401,10 @@ class Tray(threading.Thread):
                                                       dbcc_classguid=GUID_DEVINTERFACE_HID)
                 self.devnotify = u.RegisterDeviceNotificationW(self.hwnd, ctypes.byref(flt),
                                                                DEVICE_NOTIFY_WINDOW_HANDLE)
-                # Сразу после подписки: события, пришедшие до цикла сообщений, не теряются, а ждут его.
                 self.watching = bool(self.devnotify)
                 own = u.LoadImageW(None, ICON, IMAGE_ICON, u.GetSystemMetrics(SM_CXSMICON),
                                    u.GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE)
-                self.hicon = own or u.LoadIconW(None, IDI_APPLICATION)  # нет файла — стандартный значок
+                self.hicon = own or u.LoadIconW(None, IDI_APPLICATION)
                 self._add()
                 msg = wt.MSG()
                 while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
@@ -439,7 +414,7 @@ class Tray(threading.Thread):
             u.UnregisterClassW(TRAY_CLASS, inst)
 
     def _wndproc(self, hwnd, msg, wp, lp):
-        try:  # исключение из обратного вызова ctypes только напечатал бы, а у pythonw печатать некуда
+        try:
             if msg == WM_TRAY and lp == WM_LBUTTONUP or msg == WM_SHOW:
                 self._fire("<<TrayShow>>")
             elif msg == WM_TRAY and lp == WM_RBUTTONUP:
@@ -449,14 +424,11 @@ class Tray(threading.Thread):
             elif msg == self.taskbar_created:
                 self._add()
             elif msg == WM_CLOSE:
-                self._fire("<<TrayExit>>")  # окно закрывают извне: выходим как из меню, а не теряем значок
+                self._fire("<<TrayExit>>")
             elif msg == WM_DEVICECHANGE:
-                # Появился или пропал HID-интерфейс: клавиатуру ищет поток Tk, здесь только будим его.
-                # DBT_DEVNODES_CHANGED не берём: его шлют всем окнам при любом изменении любого устройства,
-                # и о каком — не сказано; нужные события о HID и так приходят по подписке.
                 if wp in (DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE):
                     self._fire("<<DeviceChange>>")
-                return 1  # TRUE: ни одно событие не отклоняем (BROADCAST_QUERY_DENY не возвращаем никогда)
+                return 1  # never deny a device event
             elif msg == WM_STOP:
                 if self.devnotify:
                     self.u.UnregisterDeviceNotification(self.devnotify)
@@ -474,7 +446,7 @@ class Tray(threading.Thread):
         try:
             self.root.event_generate(event, when="tail")
         except (tk.TclError, RuntimeError):
-            pass  # окно уже закрыто или главный цикл ещё не запущен
+            pass  # window closed or main loop not running yet
 
     def _notify(self, op):
         nid = _NOTIFYICONDATAW(cbSize=ctypes.sizeof(_NOTIFYICONDATAW), hWnd=self.hwnd, uID=1,
@@ -483,8 +455,7 @@ class Tray(threading.Thread):
         return self.sh.Shell_NotifyIconW(op, ctypes.byref(nid))
 
     def _add(self):
-        # NIM_ADD не проходит, если значок уже есть. При автозапуске трея может ещё не быть:
-        # тогда значок добавится позже, по рассылке TaskbarCreated.
+        # If the taskbar isn't up yet (autostart), the icon is added later on TaskbarCreated.
         self.shown = bool(self._notify(NIM_ADD) or self._notify(NIM_MODIFY))
 
     def _menu(self):
@@ -494,10 +465,9 @@ class Tray(threading.Thread):
                  (None, None), ("Exit", "<<TrayExit>>")]
         for i, (text, _) in enumerate(items, 1):
             u.AppendMenuW(m, MF_STRING if text else MF_SEPARATOR, i, text)
-        u.SetMenuDefaultItem(m, 1, False)  # жирный пункт — то же, что щелчок левой кнопкой
+        u.SetMenuDefaultItem(m, 1, False)
         u.GetCursorPos(ctypes.byref(pt))
-        # Документированный приём: без SetForegroundWindow меню не закрывается щелчком мимо него,
-        # а WM_NULL после нужен, чтобы следующее меню открылось с первого раза.
+        # Documented pattern: SetForegroundWindow so the menu closes on an outside click, WM_NULL afterwards.
         u.SetForegroundWindow(self.hwnd)
         cmd = u.TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, pt.x, pt.y, 0, self.hwnd, None)
         u.PostMessageW(self.hwnd, WM_NULL, 0, 0)
@@ -506,7 +476,7 @@ class Tray(threading.Thread):
             self._fire(items[cmd - 1][1])
 
     def update(self, tip, power):
-        """Из потока Tk: подсказка значка (как заголовок окна) и состояние подсветки для меню."""
+        """Called from the Tk thread: tooltip text and backlight state for the menu."""
         self.power = power
         if tip != self.tip:
             self.tip = tip
@@ -514,8 +484,8 @@ class Tray(threading.Thread):
                 self.u.PostMessageW(self.hwnd, WM_TIP, 0, 0)
 
     def close(self):
-        """Из потока Tk при выходе. Значок убираем отсюда же и сразу: поток может как раз ждать Tk
-        (event_generate из чужого потока ждёт главный цикл), а «призрак» в трее оставлять нельзя."""
+        """Called from the Tk thread on exit. The icon is removed here directly, since the tray thread
+        may be blocked waiting for Tk."""
         self.shown = False
         if self.hwnd:
             self._notify(NIM_DELETE)
@@ -523,22 +493,21 @@ class Tray(threading.Thread):
             self.join(1.0)
 
 
-# ---------------------------------------------------------------- только одна копия программы
+# ---------------------------------------------------------------- single instance
 
 MUTEX_NAME = "Local\\AK820Light.SingleInstance"
 ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS = 5, 183
-_instance_mutex = None  # держим открытым до выхода; Windows освободит его сама, даже при падении
+_instance_mutex = None  # held until exit
 
 
 def acquire_single_instance():
-    """True — мы единственная копия. False — программа уже запущена."""
+    """True if this is the only running copy."""
     global _instance_mutex
-    k32 = kernel32(use_last_error=True)  # код ошибки сохраняется сразу после вызова, Python его не затрёт
+    k32 = kernel32(use_last_error=True)
     h = k32.CreateMutexW(None, False, MUTEX_NAME)
     err = ctypes.get_last_error()
     if not h:
-        # мьютекс есть, но его создала копия, запущенная от администратора
-        return err != ERROR_ACCESS_DENIED
+        return err != ERROR_ACCESS_DENIED  # created by a copy running as administrator
     if err == ERROR_ALREADY_EXISTS:
         k32.CloseHandle(h)
         return False
@@ -547,21 +516,21 @@ def acquire_single_instance():
 
 
 def activate_running_copy():
-    """Показать окно уже запущенной копии, даже если оно спрятано в трей: окно покажет её же поток Tk."""
+    """Ask the running copy to show its window."""
     u32 = user32()
-    for _ in range(50):  # первая копия могла только что стартовать и ещё не создать окно
-        hwnd = u32.FindWindowW(TRAY_CLASS, None)  # скрытое окно значка, оно есть всё время работы
+    for _ in range(50):  # the first copy may still be starting
+        hwnd = u32.FindWindowW(TRAY_CLASS, None)
         if hwnd:
             pid = wt.DWORD()
             u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-            u32.AllowSetForegroundWindow(pid.value)  # разрешаем той копии выйти на передний план
+            u32.AllowSetForegroundWindow(pid.value)
             return bool(u32.PostMessageW(hwnd, WM_SHOW, 0, 0))
         time.sleep(0.1)
     return False
 
 
 class Slider(tk.Canvas):
-    """Тонкая дорожка, заливка цветом подсветки и круглая ручка. Рисуется сглаженной картинкой."""
+    """Thin track, fill and round knob, drawn as an anti-aliased image."""
 
     def __init__(self, parent, lo, hi, value, command, width, k):
         self.h = int(round(22 * k))
@@ -598,7 +567,7 @@ class Slider(tk.Canvas):
             xv = x0 + (self.value - self.lo) / (self.hi - self.lo) * (x1 - x0)
             shapes = [(x0 - th / 2, y - th / 2, x1 + th / 2, y + th / 2, th / 2, TRACK)]
             steps = self.hi - self.lo
-            d = th * 0.5  # деления-ступени справа от ручки
+            d = th * 0.5  # step dots to the right of the knob
             for i in range(steps + 1):
                 xt = x0 + i / steps * (x1 - x0)
                 if xt > xv + d:
@@ -619,16 +588,14 @@ class Slider(tk.Canvas):
             self.command(v)
 
 
-# ---------------------------------------------------------------- окно
+# ---------------------------------------------------------------- window
 
-# Поиск клавиатуры: через 300 мс после последнего события об устройствах; если после события
-# интерфейс ещё не открылся — повторы через 1 и ещё 2 с; без уведомлений Windows — опрос раз в 3 с.
+# Keyboard search: 300 ms after the last device event, retries 1 s and 2 s later if not found yet;
+# polling every 3 s only if device notifications are unavailable.
 DEBOUNCE_MS, RETRY_MS, POLL_MS = 300, (1000, 2000), 3000
-# Спрятанное окно отдаёт Windows рабочий набор (App._trim): через 600 мс после того, как окно спрятали,
-# и после работы, сделанной в спрятанном окне (переключение из меню значка, поиск клавиатуры). Срок больше
-# задержки сохранения настроек (500 мс), чтобы после переключения обрезка шла последней.
+# Working-set trim delay while hidden; longer than the 500 ms settings save so the trim runs last.
 TRIM_MS = 600
-HIDDEN = ("withdrawn", "iconic")  # состояния окна Tk: спрятано в трей или свёрнуто
+HIDDEN = ("withdrawn", "iconic")
 
 
 class App:
@@ -638,13 +605,13 @@ class App:
         self.dev = AK820Device()
         self.k = root.winfo_fpixels("1i") / 96.0
         self._save_job = None
-        self._send_job = None        # запланированная отправка на клавиатуру
-        self._detect_job = None      # запланированный поиск клавиатуры, он всегда один
-        self._retries = []           # оставшиеся повторы поиска после события об устройствах
-        self._pending = False        # есть неотправленные изменения
-        self._trim_job = None        # запланированная обрезка рабочего набора, она всегда одна
+        self._send_job = None
+        self._detect_job = None
+        self._retries = []
+        self._pending = False        # changes not yet sent
+        self._trim_job = None
         self.send_error = False
-        self.shortcuts_win = None    # окно «Keyboard shortcuts», если открыто
+        self.shortcuts_win = None
         self.k32 = kernel32()
 
         root.title(APP)
@@ -655,7 +622,7 @@ class App:
                 pass
         root.configure(bg=BG)
         root.resizable(False, False)
-        self.tray = Tray(root)  # поток запускается ниже, _refresh уже передаёт ему подсказку
+        self.tray = Tray(root)
         self._fonts()
         self._build()
         self._refresh()
@@ -668,14 +635,13 @@ class App:
 
         root.bind_all("<ButtonRelease-1>", lambda e: root.focus_set(), add="+")
         root.protocol("WM_DELETE_WINDOW", self._hide)
-        # Первый поиск — на первом же шаге главного цикла, ещё до отрисовки окна. Не здесь: пока цикл
-        # не запущен, событие от потока значка ждёт его лишь секунду, а поиск бывает и дольше.
+        # First search on the first main-loop turn: before the loop runs, tray events can be dropped.
         self._detect_job = root.after(0, self._detect)
 
     def px(self, n):
         return int(round(n * self.k))
 
-    # ---- оформление
+    # ---- layout
     def _fonts(self):
         text = pick_font("Segoe UI Variable Text", "Segoe UI")
         semi = pick_font("Segoe UI Variable Text Semibold", "Segoe UI Semibold")
@@ -697,7 +663,7 @@ class App:
         outer.grid(sticky="nsew")
         outer.columnconfigure(0, weight=1)
 
-        # --- заголовок и состояние клавиатуры
+        # header and connection status
         head = tk.Frame(outer, bg=BG)
         head.grid(row=0, column=0, sticky="ew")
         head.columnconfigure(1, weight=1)
@@ -711,7 +677,7 @@ class App:
         self.note = self._label(outer, " ", fg=WARN, font=self.f_small, wraplength=W, justify="left")
         self.note.grid(row=1, column=0, sticky="w")
 
-        # --- выкл/вкл
+        # power switch
         pw = tk.Frame(outer, bg=BG)
         pw.grid(row=2, column=0, sticky="ew", pady=(px(6), 0))
         pw.columnconfigure(1, weight=1)
@@ -727,11 +693,11 @@ class App:
         link = self._label(pw, "Keyboard shortcuts", fg=MUTED, font=self.f_small, cursor="hand2")
         link.grid(row=0, column=2, sticky="e")
         link.bind("<Button-1>", lambda e: self.show_shortcuts())
-        link.bind("<ButtonRelease-1>", lambda e: "break")  # иначе bind_all вернёт фокус сюда, из справки
+        link.bind("<ButtonRelease-1>", lambda e: "break")  # keep focus in the help window
         link.bind("<Enter>", lambda e: link.configure(fg=FG))
         link.bind("<Leave>", lambda e: link.configure(fg=MUTED))
 
-        # --- яркость и скорость
+        # brightness and speed
         sl = tk.Frame(outer, bg=BG)
         sl.grid(row=3, column=0, sticky="ew", pady=(px(18), px(8)))
         gap = px(40)
@@ -745,7 +711,7 @@ class App:
         self.speed_hint = self._label(sl, " ", fg=MUTED, font=self.f_small)
         self.speed_hint.grid(row=2, column=1, sticky="w", padx=(gap // 2, 0), pady=(px(2), 0))
 
-        # --- режим
+        # modes
         self._label(outer, "Mode", font=self.f_head).grid(row=4, column=0, sticky="w", pady=(px(10), px(4)))
         grid = tk.Frame(outer, bg=BG)
         grid.grid(row=5, column=0, sticky="ew")
@@ -776,14 +742,14 @@ class App:
 
     def _pick_mode(self, mode):
         self.s["mode"] = mode
-        self.s["power"] = True  # выбор режима заодно включает подсветку
+        self.s["power"] = True  # picking a mode also turns the light on
         self._changed()
 
     def _hover_mode(self, mode, inside):
-        if mode != self.s["mode"]:  # цвет выбранного режима наведение не трогает
+        if mode != self.s["mode"]:
             self.mode_labels[mode].configure(fg=FG if inside else MUTED)
 
-    # ---- состояние
+    # ---- state
     def _refresh(self):
         s = self.s
         on = s["power"]
@@ -799,7 +765,7 @@ class App:
         self.power_label.configure(text="Backlight on" if on else "Backlight off")
         title = f"{APP} — {MODE_NAMES[s['mode']] if on else 'off'}"
         self.root.title(title)
-        self.tray.update(title, on)  # подсказка значка в трее та же, что заголовок окна
+        self.tray.update(title, on)
 
     def _draw_switch(self):
         on, w, h = self.s["power"], self.sw_w, self.sw_h
@@ -831,7 +797,7 @@ class App:
     def toggle(self):
         self.s["power"] = not self.s["power"]
         self._changed()
-        self._trim_soon()  # из меню значка, пока окно спрятано: перерисовка и отправка снова подгрузили страницы
+        self._trim_soon()
 
     def _on_bright(self, v):
         if v != self.s["brightness"]:
@@ -843,21 +809,18 @@ class App:
             self.s["speed"] = v
             self._changed(send=self.s["power"])
 
-    # ---- отправка на клавиатуру
+    # ---- sending
     def _send_soon(self):
         if self._send_job is None:
             self._send_job = self.root.after_idle(self._flush)
 
     def _flush(self):
-        """Отправляет накопленные изменения не чаще раза в 80 мс, как и официальный драйвер.
-
-        Без клавиатуры изменение остаётся в _pending и уйдёт, когда _detect её найдёт."""
+        """Send pending changes at most once per 80 ms, like the official driver.
+        Without a keyboard the change stays pending until _detect finds it."""
         self._send_job = None
         if self.dev.path and self._pending:
             self._pending = False
             self._report(self.dev.apply(self.s))
-            # изменения за следующие 80 мс (пока тянут ползунок) уйдут одной командой;
-            # если их не будет, таймер больше не заводится
             self._send_job = self.root.after(80, self._flush)
 
     def _report(self, ok):
@@ -867,16 +830,16 @@ class App:
         self.note.configure(text="Couldn't send the command to the keyboard. Unplug it and plug it back in." if not ok
                             else " ")
 
-    # ---- справка по сочетаниям Fn
+    # ---- shortcuts help
     def show_shortcuts(self):
-        """Окно со списком сочетаний Fn. Оно одно: повторный щелчок по ссылке только поднимает его."""
+        """Single help window with the Fn shortcuts."""
         if self.shortcuts_win is not None:
             self.shortcuts_win.lift()
             self.shortcuts_win.focus_set()
             return
         px = self.px
         win = self.shortcuts_win = tk.Toplevel(self.root, bg=BG, padx=px(24), pady=px(20))
-        win.withdraw()  # показываем, когда известен размер: сразу по центру главного окна
+        win.withdraw()  # shown once its size is known, centred on the main window
         win.title("Keyboard shortcuts")
         win.resizable(False, False)
         win.transient(self.root)
@@ -884,15 +847,15 @@ class App:
             self._label(win, keys, font=self.f_head).grid(row=i, column=0, sticky="w", padx=(0, px(28)),
                                                          pady=px(3))
             self._label(win, what).grid(row=i, column=1, sticky="w", pady=px(3))
-        win.update_idletasks()  # ширина таблицы: по ней переносится примечание
+        win.update_idletasks()
         note = self._label(win, SHORTCUTS_NOTE, fg=MUTED, font=self.f_small, justify="left",
                            wraplength=win.winfo_reqwidth() - 2 * px(24))
         note.grid(row=len(SHORTCUTS), column=0, columnspan=2, sticky="w", pady=(px(14), 0))
         win.bind("<Escape>", lambda e: self._close_shortcuts())
-        win.bind("<ButtonRelease-1>", lambda e: "break")  # фокус остаётся здесь, иначе Esc не сработает
+        win.bind("<ButtonRelease-1>", lambda e: "break")  # keep focus here so Esc works
         win.protocol("WM_DELETE_WINDOW", self._close_shortcuts)
         win.update_idletasks()
-        r = self.root  # рамки у окон одинаковые, поэтому по центру ставим клиентские области
+        r = self.root
         x = r.winfo_x() + (r.winfo_width() - win.winfo_reqwidth()) // 2
         y = r.winfo_y() + (r.winfo_height() - win.winfo_reqheight()) // 2
         win.geometry(f"+{x}+{y}")
@@ -904,14 +867,10 @@ class App:
             self.shortcuts_win.destroy()
             self.shortcuts_win = None
 
-    # ---- события
+    # ---- events
     def show(self):
-        """Показать окно: щелчок по значку, пункт меню или повторный запуск программы.
-
-        Разворачивает сам Tk. Внешний ShowWindow(SW_RESTORE) Tk не замечает: если окно было
-        свёрнуто дольше пары секунд, оно разворачивается размером 0×0.
-        """
-        if self._trim_job:  # окно снова на экране: обрезку отменяем
+        """Show the window. Done by Tk itself: an external ShowWindow can restore it at 0x0 size."""
+        if self._trim_job:
             self.root.after_cancel(self._trim_job)
             self._trim_job = None
         self.root.deiconify()
@@ -919,18 +878,16 @@ class App:
         self.root.focus_force()
 
     def _hide(self):
-        """Крестик прячет окно в трей. Если значка нет (трей недоступен), окно только сворачивается,
-        чтобы до него всегда можно было добраться."""
+        """Close button: hide to the tray, or minimize if there is no tray icon."""
         self._close_shortcuts()
         if self.tray.shown:
             self.root.withdraw()
         else:
-            self.root.iconify()  # при сворачивании Windows рабочий набор сама не обрезает (проверено на Windows 11)
+            self.root.iconify()
         self._trim_soon()
 
     def _trim_soon(self):
-        """Обрезать рабочий набор через TRIM_MS, если окно спрятано; иначе ничего не делает.
-        Новый вызов переносит срок, поэтому пачка событий даёт одну обрезку."""
+        """Schedule a working-set trim if the window is hidden; a new call moves the deadline."""
         if self._trim_job:
             self.root.after_cancel(self._trim_job)
             self._trim_job = None
@@ -938,29 +895,25 @@ class App:
             self._trim_job = self.root.after(TRIM_MS, self._trim)
 
     def _trim(self):
-        """Убрать из рабочего набора всё, что можно: при нехватке памяти Windows сможет сразу отдать страницы другим.
-        Это только обрезка рабочего набора: страницы возвращаются по первому обращению, выделенная память
-        (commit) не меняется. Результат не проверяем: без обрезки программа работает так же."""
+        """Release the working set while hidden. Pages come back on demand; committed memory is unchanged."""
         self._trim_job = None
-        if self.root.state() in HIDDEN:  # свёрнутое окно могли развернуть с панели задач, мимо show()
-            minus_one = ctypes.c_size_t(-1)  # (SIZE_T)-1
+        if self.root.state() in HIDDEN:  # may have been restored from the taskbar, bypassing show()
+            minus_one = ctypes.c_size_t(-1)
             self.k32.SetProcessWorkingSetSize(self.k32.GetCurrentProcess(), minus_one, minus_one)
 
     def _device_changed(self):
-        """Windows сообщила, что HID-устройство подключили или отключили. У клавиатуры несколько
-        интерфейсов, и события идут пачкой: ищем один раз, когда пачка закончится."""
+        """A HID device was plugged or unplugged. Events come in bursts: search once after the last one."""
         self._retries = list(RETRY_MS)
         self._detect_later(DEBOUNCE_MS)
 
     def _detect_later(self, ms):
         if self._detect_job:
-            self.root.after_cancel(self._detect_job)  # новый срок заменяет прежний
+            self.root.after_cancel(self._detect_job)
         self._detect_job = self.root.after(ms, self._detect)
 
     def _detect(self):
         self._detect_job = None
-        # Подписку проверяем до поиска: всё, что случилось раньше неё, этот поиск и увидит.
-        watching = self.tray.watching
+        watching = self.tray.watching  # read before searching, so nothing is missed
         try:
             found = self.dev.detect()
         except OSError:
@@ -969,9 +922,7 @@ class App:
             fw = f", firmware {self.dev.firmware}" if self.dev.firmware else ""
             self.dot.configure(fg=OK)
             self.status.configure(text=f"Connected{fw}")
-            # Само подключение ничего не отправляет: клавиатура помнит настройки сама, и их могли
-            # поменять кнопками Fn. Досылается только то, что не дошло: изменение, сделанное без
-            # клавиатуры, или команда, которую не удалось отправить.
+            # Connecting sends nothing; only a change that hasn't reached the keyboard is resent.
             if self._pending or self.send_error:
                 self._pending = True
                 self._send_soon()
@@ -979,15 +930,12 @@ class App:
             self.dot.configure(fg=MUTED)
             self.status.configure(text="Keyboard not found. Check the cable")
         if self._retries and not (found and self.dev.firmware):
-            # сразу после подключения интерфейс может ещё не открываться или не отвечать
             self._detect_later(self._retries.pop(0))
         else:
             self._retries = []
             if not watching:
-                self._detect_later(POLL_MS)  # уведомлений об устройствах нет: опрос, как раньше
+                self._detect_later(POLL_MS)
         if self._detect_job is None:
-            # Поиск закончен (повторов и опроса нет). Если окно спрятано, страницы, которые он подгрузил,
-            # снова отдаём. После каждого опроса не обрезаем: страницы всё равно вернутся через 3 с.
             self._trim_soon()
 
     def _quit(self):
@@ -1003,12 +951,11 @@ class App:
 
 def main():
     if not acquire_single_instance():
-        # вторая копия спорила бы с первой за подсветку — просто показываем уже открытое окно
         activate_running_copy()
         return
     try:
         _api("shcore", {"SetProcessDpiAwareness": (ctypes.c_long, ctypes.c_int)}).SetProcessDpiAwareness(1)
-    except (AttributeError, OSError):  # нет shcore.dll или функции: работаем без учёта DPI
+    except (AttributeError, OSError):  # no shcore.dll: run without DPI awareness
         pass
     root = tk.Tk()
     App(root)
