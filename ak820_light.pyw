@@ -15,6 +15,13 @@ The close button hides the window to the tray; exit from the tray menu.
 Settings: %APPDATA%\\AK820Light\\settings.json.
 """
 
+import sys
+
+# Python puts the script's folder first on the import path, so a stray json.py next to the script
+# (e.g. in Downloads) would run instead of the standard module. Must stay above the other imports.
+if __name__ == "__main__" and not getattr(sys.flags, "safe_path", False):
+    del sys.path[0]
+
 import ctypes
 import ctypes.wintypes as wt
 import json
@@ -155,9 +162,12 @@ def save_settings(s):
 
 # ---------------------------------------------------------------- Windows API
 
+LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x800
+
+
 def _api(name, protos, use_last_error=False):
-    """Private DLL instance with typed functions: {name: (restype, *argtypes)}."""
-    dll = ctypes.WinDLL(name, use_last_error=use_last_error)
+    """Private instance of a system DLL (System32 only) with typed functions: {name: (restype, *argtypes)}."""
+    dll = ctypes.WinDLL(name, use_last_error=use_last_error, winmode=LOAD_LIBRARY_SEARCH_SYSTEM32)
     for fn, (res, *args) in protos.items():
         f = getattr(dll, fn)
         f.restype, f.argtypes = res, args
@@ -598,6 +608,11 @@ TRIM_MS = 600
 HIDDEN = ("withdrawn", "iconic")
 
 
+class Root(tk.Tk):
+    def readprofile(self, baseName, className):
+        """Do nothing: Tk would run .Tk.py and similar files from HOME or, if it is unset, the current folder."""
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -957,7 +972,7 @@ def main():
         _api("shcore", {"SetProcessDpiAwareness": (ctypes.c_long, ctypes.c_int)}).SetProcessDpiAwareness(1)
     except (AttributeError, OSError):  # no shcore.dll: run without DPI awareness
         pass
-    root = tk.Tk()
+    root = Root()
     App(root)
     root.mainloop()
 
